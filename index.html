@@ -172,7 +172,7 @@ function generate() {
     const top = r.z === 1, back = top ? r.z : r.z+2, dir = top ? -1 : 1;
     if (Math.random() < 0.4) {  // 옷장
       used.add([r.f, r.x, back].join());
-      furn["w"+i] = { type:"wardrobe", x:r.x*S, z:back*S + dir*0.8, y:(r.f-1)*H, f:r.f, hx:0.8, hz:0.6 };
+      furn["w"+i] = { type:"wardrobe", face:-dir, x:r.x*S, z:back*S + dir*0.8, y:(r.f-1)*H, f:r.f, hx:0.8, hz:0.6 };
     }
     if (Math.random() < 0.4) {  // 침대
       used.add([r.f, r.x+4, back].join());
@@ -211,7 +211,7 @@ function generate() {
   do { g = [rnd(3), 1+rnd(23), 1+rnd(11)]; }
   while (charAt(...g) !== "." || Object.values(COLOR_ROOM).some(i => {
     const r = ROOMS[i]; return r.f === g[0] && g[1] >= r.x && g[1] < r.x+5 && g[2] >= r.z && g[2] < r.z+3; }) || (g[0] === 1 && Math.abs(g[1]-9) + Math.abs(g[2]-6) < 10));
-  return { secret, items, notes, furn, ghost:{ f:g[0], ...pos(...g), chase:false } };
+  return { secret, items, notes, furn, ghost:{ f:g[0], ...pos(...g), a:rnd(628)/100, chase:false } };
 }
 
 const $ = id => document.getElementById(id);
@@ -340,9 +340,21 @@ function itemMesh(t) {
 }
 
 const ghostMesh = new THREE.Group();
-mesh(new THREE.ConeGeometry(0.6, 1.8, 16), mat(0xbbccdd, 0.25), 0, 0.9, 0, ghostMesh);
-mesh(new THREE.SphereGeometry(0.35, 16, 12), mat(0xddddee, 0.25), 0, 1.9, 0, ghostMesh);
-[-0.13, 0.13].forEach(x => mesh(new THREE.SphereGeometry(0.06), mat(0xff0000, 1), x, 1.95, 0.32, ghostMesh));
+{
+  const gown = mat(0xd8d8e0, 0.18), skin = mat(0xcfd6d0, 0.3), hair = mat(0x050505), red = mat(0xff0000, 1);
+  const part = (geo, m, x, y, z) => mesh(geo, m, x, y, z, ghostMesh);
+  part(new THREE.ConeGeometry(0.55, 1.65, 16), gown, 0, 0.82, 0);
+  part(new THREE.SphereGeometry(0.3, 20, 16), skin, 0, 1.78, 0.04);                 // 창백한 얼굴
+  [-0.11, 0.11].forEach(x => part(new THREE.SphereGeometry(0.055), red, x, 1.83, 0.32));
+  part(new THREE.BoxGeometry(0.13, 0.07, 0.03), hair, 0, 1.66, 0.32);               // 입
+  part(new THREE.SphereGeometry(0.35, 20, 16), hair, 0, 1.86, -0.1);                // 머리카락
+  part(new THREE.BoxGeometry(0.66, 1.25, 0.14), hair, 0, 1.3, -0.33);               // 뒤로 늘어진 긴 머리
+  [-0.31, 0.31].forEach(x => part(new THREE.BoxGeometry(0.12, 0.85, 0.16), hair, x, 1.48, 0.06));
+  [-0.36, 0.36].forEach(x => {                                                      // 앞으로 뻗은 팔
+    part(new THREE.BoxGeometry(0.1, 0.1, 0.62), gown, x, 1.3, 0.3);
+    part(new THREE.SphereGeometry(0.08), skin, x, 1.3, 0.66);
+  });
+}
 ghostMesh.visible = false;
 scene.add(ghostMesh);
 
@@ -351,8 +363,14 @@ let furnMeshes = [], furnShown = "", handShown = "";
 function furnMesh(o) {
   const g = new THREE.Group(), wood = mat(0x4a2f1c, 0.08);
   if (o.type === "wardrobe") {
-    mesh(new THREE.BoxGeometry(1.6, 2.4, 1.2), wood, 0, 1.22, 0, g);
-    [-0.1, 0.1].forEach(x => mesh(new THREE.BoxGeometry(0.06, 0.3, 1.26), mat(0xbb9955, 0.4), x, 1.2, 0, g));
+    const box = (w, h, d, x, y, z, m = wood) => mesh(new THREE.BoxGeometry(w, h, d), m, x, y, z, g);
+    const front = o.face * 0.57;
+    box(1.6, 2.4, 0.06, 0, 1.22, -front);                          // 뒤판
+    [-0.77, 0.77].forEach(x => box(0.06, 2.4, 1.2, x, 1.22, 0));   // 옆판
+    [0.05, 2.39].forEach(y => box(1.6, 0.06, 1.2, 0, y, 0));       // 바닥, 지붕
+    // 문 네 조각 사이의 세 틈으로 밖이 보임
+    [[-0.8,-0.445], [-0.355,-0.08], [0.08,0.355], [0.445,0.8]].forEach(([a,b]) => box(b-a, 2.4, 0.06, (a+b)/2, 1.22, front));
+    [-0.13, 0.13].forEach(x => box(0.05, 0.25, 0.04, x, 1.1, front + o.face*0.04, mat(0xbb9955, 0.4)));
   } else {
     mesh(new THREE.BoxGeometry(1.8, 0.25, 2.5), mat(0x8a8a9a, 0.08), 0, 0.6, 0, g);
     for (const x of [-0.8, 0.8]) for (const z of [-1.15, 1.15]) mesh(new THREE.BoxGeometry(0.16, 0.5, 0.16), wood, x, 0.26, z, g);
@@ -533,7 +551,7 @@ function resetLocal() {
   px = (8 + i*0.7)*S; pz = 6*S; pf = 1; py = 0; yaw = -Math.PI/2; pitch = heardNoise = restAt = 0;
   sel = 0; crouch = false; hiddenIn = null; reviveTime = 0; safe = {};
   stamina = 7; torchOn = true; wasDown = false; sent = ""; invOpen = false; dragSlot = null;
-  mind = {};
+  mind = {}; spotted = {};
   for (const k in keys) keys[k] = false;
   for (const k in found) delete found[k];
   $("bar").classList.remove("open");
@@ -689,7 +707,10 @@ const inDoorway = (o, p) => Math.abs((p.y || 0) - o.y) < 1.7 && Math.abs(p.x-o.x
 function hide(fid) {
   if (!fid && hiddenIn && exitPos) [px, pz] = exitPos;
   hiddenIn = fid;
-  if (fid) { crouch = false; const o = furn[fid]; px = o.x; pz = o.z; }
+  if (fid) {
+    crouch = false; const o = furn[fid]; px = o.x; pz = o.z;
+    if (o.type === "wardrobe") { yaw = o.face > 0 ? Math.PI : 0; pitch = 0; }
+  }
   update(R("players/"+myId), { hidden:fid, crouch:false, x:px, z:pz });
 }
 let exitPos = null;
@@ -821,9 +842,24 @@ function covered(g, p) {
   }
   return false;
 }
+// 정면 130도 안인가 (g.a: 귀신이 보는 방향)
+const VIEW = Math.cos(65 * Math.PI/180);
+function inFront(g, p) {
+  const d = flat(g, p);
+  return d < 0.01 || (Math.sin(g.a||0)*(p.x-g.x) + Math.cos(g.a||0)*(p.z-g.z)) / d >= VIEW;
+}
+const lit = p => p.torch !== false && Object.values(p.inv || {}).includes("torch");
+let spotted = {};   // 숨은 곳에서 불빛을 들킨 사람 → 가구 이름
 // 귀신 눈에 보이는가. 이미 쫓던 상대는 앉아도 놓치지 않음
 function visible(g, p, now) {
-  if (p.down || p.hidden || !sees(g, p)) return false;
+  if (p.down || !sees(g, p)) return false;
+  if (p.hidden) {
+    if (spotted[p.joined] === p.hidden) return true;
+    if (!lit(p) || !inFront(g, p)) return false;
+    spotted[p.joined] = p.hidden;
+    return true;
+  }
+  if (!inFront(g, p)) return false;
   const tracked = mind.mode === "chase" && mind.id === p.joined && now - mind.seenAt < 1500;
   return tracked || !covered(g, p);
 }
@@ -884,7 +920,7 @@ function think(g, now) {
   if (mind.mode === "chase") {
     // 모퉁이를 막 돈 상대는 1.5초 동안 따라감
     const p = everyone.find(p => p.joined === mind.id && !p.down && !p.hidden);
-    if (p && now - mind.seenAt < 1500 && !covered(g, p)) { mind.goal = p; return true; }
+    if (p && now - mind.seenAt < 1500 && inFront(g, p) && !covered(g, p)) { mind.goal = p; return true; }
   }
   if (noise && noise.t !== heardNoise) {
     heardNoise = noise.t;
@@ -905,8 +941,13 @@ function catchPlayers(g, now) {
     const p = { ...players[id], f:level(players[id].f, players[id].x, players[id].z).f };
     if (wasHurt[id] && !p.down) safe[id] = now + 3000;   // 일어난 직후 3초 보호
     wasHurt[id] = p.down;
-    if (!(safe[id] > now) && flat(g, p) < 1.1 && visible(g, p, now)) {
+    if (!p.hidden) delete spotted[p.joined];
+    // 몸이 닿으면 뒤에서라도 잡힘. 숨은 사람은 들켰을 때만
+    const touch = p.hidden ? flat(g, p) < 1.8 && spotted[p.joined] === p.hidden
+      : flat(g, p) < 1.0 && (visible(g, p, now) || !covered(g, p));
+    if (!(safe[id] > now) && !p.down && Math.abs(g.y - p.y) < 1.7 && touch && sees(g, p)) {
       players[id].down = wasHurt[id] = true;
+      delete spotted[p.joined];
       set(R(`players/${id}/down`), true);
     }
   }
@@ -917,9 +958,9 @@ function hostTick(dt) {
   if (list.length && list.every(p => p.down)) return set(R("state"), "lose");
   if (Date.now() - startedAt < 10000) return; // 시작 후 10초는 귀신이 가만히 있음
 
-  let { x, z, f, y } = ghost;
-  const chase = think({ x, z, f, y }, Date.now());
-  catchPlayers({ x, z, f, y }, Date.now());
+  let { x, z, f, y, a = 0 } = ghost;
+  const chase = think({ x, z, f, y, a }, Date.now());
+  catchPlayers({ x, z, f, y, a }, Date.now());
   let left = GHOST * dt;
   for (let i = 0; i < 4 && left > 0.001; i++) {
     const goal = mind.goal;
@@ -942,14 +983,16 @@ function hostTick(dt) {
     const nx = x + (to.x-x)/d*Math.min(d, 1.2), nz = z + (to.z-z)/d*Math.min(d, 1.2);
     const door = DOOR_ID[[f, cellOf(nx), cellOf(nz)]];
     if (door?.[0] === "d" && !doors[door] && Math.abs(nz - cellOf(nz)*S) < 0.9) {
+      a = Math.atan2(nx-x, nz-z);
       opening += dt;
       if (opening >= 1) { opening = 0; doors[door] = true; set(R("doors/"+door), true); }
       break;
     }
+    a = Math.atan2(to.x-x, to.z-z);
     x += (to.x-x)/d*m; z += (to.z-z)/d*m; left -= m;
     ({ f, y } = level(f, x, z));
   }
-  set(R("ghost"), { x, z, f, y, chase });
+  set(R("ghost"), { x, z, f, y, a, chase });
 }
 let lastTick = Date.now();
 setInterval(() => {
@@ -1002,7 +1045,14 @@ function frame(now) {
     $("stamBar").style.width = stamina/7*100 + "%";
   }
   const eye = me().down ? 0.45 : hiddenIn ? (furn[hiddenIn]?.type === "bed" ? 0.25 : 1.5) : crouch ? 0.9 : 1.6;
-  camera.position.set(px, py + eye, pz);
+  const inside = furn[hiddenIn]?.type === "wardrobe" ? furn[hiddenIn] : null;
+  if (inside) {   // 옷장 안에서는 틈 사이로 보는 만큼만 고개를 돌림
+    const front = inside.face > 0 ? Math.PI : 0;
+    const turn = Math.atan2(Math.sin(yaw-front), Math.cos(yaw-front));
+    yaw = front + Math.max(-0.5, Math.min(0.5, turn));
+    pitch = Math.max(-0.4, Math.min(0.4, pitch));
+  }
+  camera.position.set(px, py + eye, pz - (inside ? inside.face*0.3 : 0));
   const holding = state === "playing" ? held() || "" : "";
   if (holding !== handShown) {
     handShown = holding;
@@ -1057,7 +1107,8 @@ function frame(now) {
   ghostMesh.visible = state === "playing" && !!ghost;
   if (ghost) {
     ghostMesh.position.set(ghost.x, ghost.y + Math.sin(now/300)*0.1, ghost.z);
-    ghostMesh.rotation.y = Math.atan2(px-ghost.x, pz-ghost.z);
+    const turn = (ghost.a || 0) - ghostMesh.rotation.y;
+    ghostMesh.rotation.y += Math.atan2(Math.sin(turn), Math.cos(turn)) * Math.min(1, dt*10);
   }
   renderer.render(scene, camera);
   requestAnimationFrame(frame);
