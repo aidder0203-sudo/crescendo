@@ -222,7 +222,7 @@ let room = "", players = {}, items = {}, notes = {}, furn = {}, doors = {}, ghos
 let state = "lobby", secret = "000000", startedAt = 0;
 let px = 9*S, pz = 6*S, py = 0, pf = 1, stamina = 7, restAt = 0, torchOn = true, yaw = 0, pitch = 0, invOpen = false;
 const keys = {}, found = {};
-let sel = 0, crouch = false, hiddenIn = null, reviveTime = 0, noiseAt = 0;
+let sel = 0, crouch = false, hiddenIn = null, reviveTime = 0;
 const held = () => inv()["s"+sel];
 const R = p => ref(db, `rooms/${room}${p ? "/"+p : ""}`);
 const me = () => players[myId] || { inv:{} };
@@ -688,7 +688,7 @@ function drop(slot) {
   const t = inv()[slot];
   if (!t) return;
   update(R(), { [`items/${myId}_${Date.now()}`]: { t, x:px, z:pz, y:py }, [`players/${myId}/inv/${slot}`]: null });
-  makeNoise(px, pz, py, 15);
+  makeNoise(px, pz, py, 40);
   beep(200, 0.25, 0.15);
 }
 
@@ -744,7 +744,6 @@ async function interact() {
       const open = !doors[id];
       if (!open && [...Object.values(players), ghost].some(p => p && inDoorway(door, p))) return say("문 앞에 누가 있어요");
       set(R("doors/"+id), open || null);
-      makeNoise(door.x, door.z, door.y, 22);
       return beep(140, 0.3, 0.25);
     }
     const need = id === "X" ? "keyW" : "key" + id;
@@ -757,7 +756,6 @@ async function interact() {
       return $("pin").focus();
     }
     update(R(), { [`doors/${id}`]:true, [`players/${myId}/inv/s${sel}`]:null });
-    makeNoise(door.x, door.z, door.y, 22);
     return say("문이 열렸다");
   }
   // 5) 숨기
@@ -817,7 +815,6 @@ function move(dt) {
   if (fits(pf, px+dx, pz)) px += dx;
   if (fits(pf, px, pz+dz)) pz += dz;
   ({ f:pf, y:py } = level(pf, px, pz));
-  if (running && Date.now() - noiseAt > 500) { noiseAt = Date.now(); makeNoise(px, pz, py, 18); }
 }
 
 // ───── 귀신 (방장 컴퓨터가 조종) ─────
@@ -826,7 +823,7 @@ const flat = (a, b) => Math.hypot(b.x-a.x, b.z-a.z);
 function sees(g, p) {
   const d = flat(g, p);
   if (Math.abs(g.y - p.y) > 1.7 || d > 22) return false;
-  for (let i = 0; i <= d; i += 0.1) {
+  for (let i = 0; i <= d; i += 0.05) {
     const t = i/(d||1);
     if (blocked(g.f, g.x + (p.x-g.x)*t, g.z + (p.z-g.z)*t)) return false;
   }
@@ -913,24 +910,35 @@ function patrolPoint() {
     if (charAt(...p) === "." && !(color && !doors[color] && p[0] !== 0)) return point(p);
   }
 }
+const concealed = (g, p) => p.hidden ? spotted[p.joined] !== p.hidden : covered(g, p);
+// 숨은 사람 근처는 순찰 목적지에서 뺌
+function farPoint(from) {
+  const hiding = Object.values(players).filter(p => p.hidden);
+  if (from) hiding.push(from);
+  let point;
+  for (let i = 0; i < 40; i++) {
+    point = patrolPoint();
+    if (hiding.every(p => Math.abs(point.y - p.y) > 1.7 || flat(point, p) > 18)) break;
+  }
+  return point;
+}
 function think(g, now) {
   const everyone = Object.values(players).map(p => ({ ...p, f:level(p.f, p.x, p.z).f }));
   const seen = everyone.filter(p => visible(g, p, now)).sort((a,b) => flat(g,a) - flat(g,b))[0];
   if (seen) { mind = { mode:"chase", id:seen.joined, goal:seen, seenAt:now }; if (noise) heardNoise = noise.t; return true; }
-  if (mind.mode === "chase") {
-    // 모퉁이를 막 돈 상대는 1.5초 동안 따라감
-    const p = everyone.find(p => p.joined === mind.id && !p.down && !p.hidden);
-    if (p && now - mind.seenAt < 1500 && inFront(g, p) && !covered(g, p)) { mind.goal = p; return true; }
-  }
+  // 쫓던 사람이 숨었으면 포기하고 멀리 떠남
+  const target = everyone.find(p => p.joined === mind.id);
+  if (target && (mind.mode === "chase" || mind.mode === "search") && concealed(g, target))
+    mind = { mode:"patrol", goal:farPoint(target), since:now };
   if (noise && noise.t !== heardNoise) {
     heardNoise = noise.t;
-    if (Math.hypot(noise.x-g.x, noise.z-g.z, noise.y-g.y) < noise.r) mind = { mode:"noise", goal:{ ...noise }, since:now };
+    if (flat(g, noise) < noise.r) mind = { mode:"noise", goal:{ ...noise }, since:now };
   }
   const arrived = !mind.goal || (flat(g, mind.goal) < 0.6 && Math.abs(g.y - mind.goal.y) < 1);
   if (arrived || now - (mind.since || now) > 20000) {
-    if (mind.mode === "chase" || mind.mode === "noise") mind = { mode:"search", list:searchPoints(mind.goal) };
+    if (mind.mode === "chase" || mind.mode === "noise") mind = { mode:"search", id:mind.id, list:searchPoints(mind.goal) };
     if (mind.mode !== "search" || !mind.list.length) mind = { mode:"patrol", list:[] };
-    mind.goal = mind.list.pop() || patrolPoint();
+    mind.goal = mind.list.pop() || farPoint();
     mind.since = now;
   }
   return mind.mode === "chase";
@@ -1106,7 +1114,7 @@ function frame(now) {
 
   ghostMesh.visible = state === "playing" && !!ghost;
   if (ghost) {
-    ghostMesh.position.set(ghost.x, ghost.y + Math.sin(now/300)*0.1, ghost.z);
+    ghostMesh.position.set(ghost.x, ghost.y + 0.06 + Math.abs(Math.sin(now/600))*0.08, ghost.z);
     const turn = (ghost.a || 0) - ghostMesh.rotation.y;
     ghostMesh.rotation.y += Math.atan2(Math.sin(turn), Math.cos(turn)) * Math.min(1, dt*10);
   }
