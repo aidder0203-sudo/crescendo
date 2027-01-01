@@ -7,7 +7,12 @@
   body{margin:0;overflow:hidden;background:#000;color:#eee;font-family:sans-serif;user-select:none}
   canvas{display:block}
   .box{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);background:#111e;border:1px solid #555;border-radius:10px;padding:24px;text-align:center;min-width:320px;z-index:5}
-  .hide{display:none}
+  .hide{display:none !important}
+  body:not(.playing) #cross, body:not(.playing) #bar, body:not(.playing) #hud{display:none}
+  .box button{min-width:200px}
+  .box .col{display:flex;flex-direction:column;align-items:center}
+  #opts{z-index:8}
+  #list{max-height:200px;overflow:auto}
   input,button{font-size:18px;padding:8px;margin:4px}
   #hud{position:fixed;left:12px;top:10px;line-height:1.7;text-shadow:0 0 4px #000}
   #msg{position:fixed;width:100%;bottom:130px;text-align:center;font-size:20px;text-shadow:0 0 4px #000}
@@ -25,14 +30,39 @@
 <div id="bar"></div>
 <div id="drag" class="hide"></div>
 
-<div id="menu" class="box">
+<div id="main" class="box col">
+  <h1>crescendo</h1>
+  <button id="goPlay">플레이</button>
+  <button id="goOpts">설정</button>
+  <button id="quit">나가기</button>
+</div>
+
+<div id="play" class="box hide">
+  <h2>플레이</h2>
+  <p><label><input type="checkbox" id="pub"> 공개방으로 만들기</label><br><button id="create">방 만들기</button></p>
+  <p><input id="code" maxlength="8" placeholder="방 코드" size="10"><button id="join" style="min-width:0">방 참여</button></p>
+  <h3>공개방 입장</h3>
+  <div id="list" class="col"></div>
+  <button id="back">뒤로</button>
+</div>
+
+<div id="wait" class="box col hide">
   <h2>챕터 1 · 대저택</h2>
-  <p>친구와 같은 방 코드를 입력하세요 (최대 4명)</p>
-  <input id="code" maxlength="8" placeholder="방 코드 (영어/숫자)">
-  <button id="join">입장</button>
+  <p>방 코드: <b id="roomCode" style="font-size:24px"></b></p>
   <p id="lobby"></p>
-  <button id="start" class="hide">게임 시작</button>
-  <p style="font-size:13px;color:#aaa">WASD 이동 · 마우스 시점 · E 상호작용 · Tab 인벤토리</p>
+  <label id="visRow"><input type="checkbox" id="vis"> 공개방</label>
+  <button id="start">게임 시작</button>
+  <button class="leave">방 나가기</button>
+  <p style="font-size:13px;color:#aaa">WASD 이동 · 마우스 시점 · E 상호작용 · Tab 인벤토리 · Esc 설정</p>
+</div>
+
+<div id="opts" class="box col hide">
+  <h2>설정</h2>
+  <label>마우스 감도 <input type="range" id="sens" min="0.2" max="3" step="0.1"> <span id="sensV"></span></label>
+  <label>소리 크기 <input type="range" id="vol" min="0" max="100" step="5"> <span id="volV"></span></label>
+  <p id="optsNote" style="font-size:13px;color:#fa8">설정 중에도 게임은 멈추지 않아요</p>
+  <button id="optsClose">닫기</button>
+  <button id="optsLeave" class="leave">방 나가기</button>
 </div>
 
 <div id="pad" class="box hide">
@@ -42,9 +72,11 @@
   <button id="pinNo">닫기</button>
 </div>
 
-<div id="end" class="box hide">
+<div id="end" class="box col hide">
   <h2 id="endText"></h2>
-  <button onclick="location.reload()">처음으로</button>
+  <p id="endNote"></p>
+  <button id="again">다시하기</button>
+  <button id="toRoom">로비로 가기</button>
 </div>
 
 <script type="module">
@@ -183,6 +215,7 @@ const itemMeshes = {}, playerMeshes = {};
 // ───── 소리 ─────
 let audio;
 function beep(freq, vol, len, when = 0) {
+  vol *= volume / 100;
   if (!audio || vol <= 0) return;
   const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + when;
   o.frequency.value = freq;
@@ -192,53 +225,167 @@ function beep(freq, vol, len, when = 0) {
   o.start(t); o.stop(t + len);
 }
 
-// ───── 입장 / 시작 ─────
-$("join").onclick = async () => {
-  const code = $("code").value.trim().toLowerCase();
-  if (!/^[a-z0-9]{2,8}$/.test(code)) return say("방 코드는 영어/숫자 2~8자예요");
+// ───── 설정 ─────
+const load = (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : Number(v); } catch { return d; } };
+const save = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+let sens = load("sens", 1), volume = load("vol", 70), optsAt = 0;
+const drawOpts = () => { $("sensV").textContent = sens.toFixed(1); $("volV").textContent = volume + "%"; };
+$("sens").value = sens; $("vol").value = volume; drawOpts();
+$("sens").oninput = () => { sens = Number($("sens").value); save("sens", sens); drawOpts(); };
+$("vol").oninput = () => { volume = Number($("vol").value); save("vol", volume); drawOpts(); };
+$("vol").onchange = () => { audio = audio || new AudioContext(); beep(660, 0.3, 0.2); };
+
+const optsOpen = () => !$("opts").classList.contains("hide");
+function openOpts() {
+  const playing = state === "playing";
+  optsAt = Date.now();
+  for (const k in keys) keys[k] = false;
+  $("optsNote").classList.toggle("hide", !playing);
+  $("optsLeave").classList.toggle("hide", !playing);
+  $("optsClose").textContent = playing ? "계속하기" : "닫기";
+  $("opts").classList.remove("hide");
+}
+function closeOpts() {
+  $("opts").classList.add("hide");
+  if (state === "playing") renderer.domElement.requestPointerLock();
+  else if (!room) $("main").classList.remove("hide");
+}
+$("optsClose").onclick = closeOpts;
+// 게임 중 Esc를 누르면 마우스 잠금이 풀리면서 설정이 열림
+document.addEventListener("pointerlockchange", () => {
+  if (!document.pointerLockElement && state === "playing" && !invOpen && $("pad").classList.contains("hide")) openOpts();
+});
+
+// ───── 메인 화면 ─────
+const show = name => ["main","play","wait"].forEach(n => $(n).classList.toggle("hide", n !== name));
+$("goPlay").onclick = () => show("play");
+$("back").onclick = () => show("main");
+$("goOpts").onclick = () => { show(""); openOpts(); };
+$("quit").onclick = () => { window.close(); say("브라우저 탭을 닫으면 게임이 종료돼요", 5000); };
+document.querySelectorAll(".leave").forEach(b => b.onclick = () => location.reload());
+
+// ───── 방 만들기 / 참여 ─────
+let busy = false, isPublic = false, published = false, wonAt = 0;
+
+async function enter(code, creating) {
+  if (busy) return;
+  busy = true;
   audio = audio || new AudioContext();
-  room = code;
-  $("join").disabled = true;
   try {
-    const old = (await get(R())).val();
-    if (!old || !old.players) await set(R(), { state:"lobby" });
-    else if (old.state !== "lobby") throw new Error("이미 게임 중인 방이에요");
+    const old = (await get(ref(db, "rooms/" + code))).val();
+    const count = Object.values(old?.players || {}).filter(p => p.joined).length;
+    if (creating && count) { busy = false; return enter(newCode(), true); }
+    if (!creating && !count) throw new Error("없는 방이에요");
+    if (!creating && old.state !== "lobby") throw new Error("이미 게임 중인 방이에요");
+    room = code;
+    if (creating) await set(R(), { state:"lobby", public:$("pub").checked });
     const res = await runTransaction(R("players"), p => {
       p = p || {};
-      if (Object.keys(p).length >= 4) return;
+      if (Object.values(p).filter(v => v.joined).length >= 4) return;
       p[myId] = { joined:Date.now(), x:px, z:pz, yaw:0, down:false };
       return p;
     });
     if (!res.committed) throw new Error("방이 가득 찼어요 (4명)");
     onDisconnect(R("players/"+myId)).remove();
-    $("code").disabled = true;
+    $("roomCode").textContent = code;
+    show("wait");
     listen();
   } catch (e) {
-    $("join").disabled = false;
+    room = "";
     say(e.message, 6000);
   }
+  busy = false;
+}
+const newCode = () => String(Math.floor(1000 + Math.random()*9000));
+$("create").onclick = () => enter(newCode(), true);
+$("join").onclick = () => {
+  const code = $("code").value.trim().toLowerCase();
+  if (!/^[a-z0-9]{2,8}$/.test(code)) return say("방 코드를 확인해 주세요");
+  enter(code, false);
 };
 
-$("start").onclick = () => {
-  const data = { state:"playing", startedAt:Date.now(), items:{}, doors:null, bell:null,
+onValue(ref(db, "publicRooms"), s => {
+  const list = Object.entries(s.val() || {});
+  $("list").replaceChildren(...list.map(([code, r]) => {
+    const b = document.createElement("button");
+    b.textContent = `방 ${code} · ${r.count}/4명`;
+    b.disabled = r.count >= 4;
+    b.onclick = () => enter(code, false);
+    return b;
+  }));
+  if (!list.length) $("list").textContent = "지금은 열린 공개방이 없어요";
+}, e => say("Firebase 규칙을 확인하세요: " + e.message, 9000));
+
+// 방장이 공개방 목록을 관리
+function publish() {
+  if (!room || !isHost()) return;
+  const entry = ref(db, "publicRooms/" + room);
+  if (isPublic && state === "lobby") {
+    published = true;
+    onDisconnect(entry).remove();
+    set(entry, { count:ids().length });
+  } else if (published) {
+    published = false;
+    set(entry, null);
+  }
+}
+$("vis").onchange = () => set(R("public"), $("vis").checked);
+
+function drawRoom() {
+  const host = isHost();
+  $("lobby").textContent = `현재 ${ids().length}/4명` + (host ? " (내가 방장)" : " · 방장이 시작하길 기다리는 중");
+  $("start").classList.toggle("hide", !host);
+  $("vis").checked = isPublic;
+  $("vis").disabled = !host;
+  const lost = state === "lose";
+  $("again").classList.toggle("hide", !(lost && host));
+  $("toRoom").classList.toggle("hide", !(lost && host));
+  $("endNote").textContent = state === "win" ? "5초 뒤 방으로 돌아가요" : host ? "" : "방장이 선택하는 중...";
+}
+
+// ───── 시작 / 다시하기 / 대기실 ─────
+function resetPlayers(data) {
+  ids().forEach(id => { data[`players/${id}/down`] = false; data[`players/${id}/inv`] = null; });
+  return data;
+}
+function startGame() {
+  const data = resetPlayers({ state:"playing", startedAt:Date.now(), doors:null, bell:null,
     secret:String(Math.floor(Math.random()*10000)).padStart(4, "0"),
-    ghost:{ x:9*S, z:1*S, chase:false } };
-  START_ITEMS.forEach(([t,x,z], i) => data.items["i"+i] = { t, x:x*S, z:z*S });
+    ghost:{ x:9*S, z:1*S, chase:false } });
+  const list = {};
+  START_ITEMS.forEach(([t,x,z], i) => list["i"+i] = { t, x:x*S, z:z*S });
+  data.items = list;
   update(R(), data);
-};
+}
+const toLobby = () => update(R(), resetPlayers({ state:"lobby", items:null, doors:null, ghost:null, bell:null }));
+$("start").onclick = startGame;
+$("again").onclick = startGame;
+$("toRoom").onclick = toLobby;
+
+function resetLocal() {
+  const i = ids().indexOf(myId);
+  px = (8 + i*0.7)*S; pz = 10*S; yaw = pitch = safeUntil = heardBell = 0;
+  wasDown = false; target = null; sent = ""; invOpen = false; dragSlot = null;
+  for (const k in keys) keys[k] = false;
+  for (const k in found) delete found[k];
+  for (const k in wireUsed) delete wireUsed[k];
+  $("bar").classList.remove("open");
+  $("drag").classList.add("hide");
+}
 
 function listen() {
   const watch = (path, fn) => onValue(R(path), s => fn(s.val()), e => say("Firebase 규칙을 확인하세요: " + e.message, 9000));
+  watch("public", v => { isPublic = !!v; drawRoom(); publish(); });
   watch("players", v => {
     const before = players;
-    players = v || {};
+    players = Object.fromEntries(Object.entries(v || {}).filter(([, p]) => p.joined));
     // 나간 사람의 아이템은 방장이 그 자리에 떨어뜨림
     if (state === "playing" && isHost())
       for (const id in before) if (!players[id])
         for (const slot in before[id].inv || {})
           set(R(`items/drop_${id}_${slot}`), { t:before[id].inv[slot], x:before[id].x, z:before[id].z });
-    $("lobby").textContent = `현재 ${ids().length}/4명` + (isHost() ? " (내가 방장)" : " · 방장이 시작하길 기다리는 중");
-    $("start").classList.toggle("hide", !isHost());
+    drawRoom();
+    publish();
     drawInv();
   });
   watch("secret", v => secret = v || "0000");
@@ -248,42 +395,59 @@ function listen() {
   watch("ghost", v => ghost = v);
   watch("bell", v => {
     bell = v;
-    if (!v) return;
+    if (!v || state !== "playing") return;
     const vol = Math.max(0.05, 0.4 - Math.hypot(v.x-px, v.z-pz)/150);
     [0, 0.25, 0.5].forEach(w => beep(1200, vol, 0.4, w));
     say("🔔 어딘가에서 종이 울린다!");
   });
   watch("state", v => {
+    const prev = state;
     state = v || "lobby";
+    if (state === prev) return;
+    const over = state === "win" || state === "lose";
+    document.body.classList.toggle("playing", state === "playing");
+    $("pad").classList.add("hide");
+    $("opts").classList.add("hide");
+    $("end").classList.toggle("hide", !over);
+    show(state === "lobby" ? "wait" : "");
     if (state === "playing") {
-      const i = ids().indexOf(myId);
-      px = (8 + i*0.7)*S; pz = 10*S;
-      $("menu").classList.add("hide");
+      resetLocal();
       say("화면을 클릭하세요. 현관의 흰 열쇠와 비밀번호를 찾아 탈출!", 6000);
-    }
-    if (state === "win" || state === "lose") {
+    } else {
       document.exitPointerLock();
-      $("pad").classList.add("hide");
-      $("end").classList.remove("hide");
+      $("msg").textContent = "";
+    }
+    if (over) {
+      wonAt = Date.now();
       $("endText").textContent = state === "win" ? "탈출 성공!" : "게임 오버";
     }
+    drawRoom();
+    publish();
   });
 }
 
 // ───── 조작 ─────
 renderer.domElement.onclick = () => {
-  if (state === "playing" && !invOpen) renderer.domElement.requestPointerLock();
+  if (state === "playing" && !invOpen && !optsOpen()) renderer.domElement.requestPointerLock();
 };
 addEventListener("mousemove", e => {
   if (document.pointerLockElement) {
-    yaw -= e.movementX * 0.0023;
-    pitch = Math.max(-1.3, Math.min(1.3, pitch - e.movementY * 0.0023));
+    yaw -= e.movementX * 0.0023 * sens;
+    pitch = Math.max(-1.3, Math.min(1.3, pitch - e.movementY * 0.0023 * sens));
   }
   $("drag").style.left = e.clientX + 8 + "px";
   $("drag").style.top = e.clientY + 8 + "px";
 });
 addEventListener("keydown", e => {
-  if (state !== "playing") return;
+  if (e.code === "Escape") {
+    if (e.repeat) return;
+    if (!$("pad").classList.contains("hide")) return $("pad").classList.add("hide");
+    if (optsOpen()) { if (Date.now() - optsAt > 300) closeOpts(); return; }
+    if (state !== "playing") return;
+    if (invOpen) { invOpen = false; dragSlot = null; $("bar").classList.remove("open"); $("drag").classList.add("hide"); }
+    return openOpts();
+  }
+  if (state !== "playing" || optsOpen()) return;
   if (e.code === "Tab") { e.preventDefault(); if (!e.repeat) toggleInv(); return; }
   keys[e.code] = true;
   if (e.code === "KeyE" && !e.repeat && !invOpen) { e.preventDefault(); interact(); }
@@ -389,7 +553,7 @@ const fits = (x, z, r = 0.4) => ![[-r,-r],[r,-r],[-r,r],[r,r]].some(([a,b]) => b
 
 const wireUsed = {};
 function move(dt) {
-  if (!$("pad").classList.contains("hide") || invOpen) return;
+  if (!$("pad").classList.contains("hide") || invOpen || optsOpen()) return;
   const f = (keys.KeyW?1:0) - (keys.KeyS?1:0), s = (keys.KeyD?1:0) - (keys.KeyA?1:0);
   if (!f && !s) return;
   const speed = (me().down ? 0.9 : 4) * dt / Math.hypot(f, s);
@@ -470,6 +634,7 @@ let lastTick = Date.now();
 setInterval(() => {
   const now = Date.now();
   hostTick(Math.min(1, (now-lastTick)/1000));
+  if (state === "win" && isHost() && now - wonAt > 5000) { wonAt = now; toLobby(); }
   lastTick = now;
 }, 100);
 
