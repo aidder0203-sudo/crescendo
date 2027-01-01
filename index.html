@@ -1,0 +1,546 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>crescendo - 챕터 1 대저택</title>
+<style>
+  body{margin:0;overflow:hidden;background:#000;color:#eee;font-family:sans-serif;user-select:none}
+  canvas{display:block}
+  .box{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);background:#111e;border:1px solid #555;border-radius:10px;padding:24px;text-align:center;min-width:320px;z-index:5}
+  .hide{display:none}
+  input,button{font-size:18px;padding:8px;margin:4px}
+  #hud{position:fixed;left:12px;top:10px;line-height:1.7;text-shadow:0 0 4px #000}
+  #msg{position:fixed;width:100%;bottom:130px;text-align:center;font-size:20px;text-shadow:0 0 4px #000}
+  #cross{position:fixed;left:50%;top:50%;width:4px;height:4px;margin:-2px;background:#fff8;border-radius:2px}
+  #bar{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);display:flex;gap:8px;padding:10px;background:#000a;border-radius:10px;z-index:6}
+  .slot{width:72px;height:72px;border:2px solid #666;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:14px;text-align:center}
+  #bar.open{bottom:40%;border:2px solid #fff;cursor:pointer}
+  #drag{position:fixed;pointer-events:none;z-index:9;padding:8px 12px;background:#333;border:1px solid #fff;border-radius:6px}
+</style>
+</head>
+<body>
+<div id="cross"></div>
+<div id="hud"></div>
+<div id="msg"></div>
+<div id="bar"></div>
+<div id="drag" class="hide"></div>
+
+<div id="menu" class="box">
+  <h2>챕터 1 · 대저택</h2>
+  <p>친구와 같은 방 코드를 입력하세요 (최대 4명)</p>
+  <input id="code" maxlength="8" placeholder="방 코드 (영어/숫자)">
+  <button id="join">입장</button>
+  <p id="lobby"></p>
+  <button id="start" class="hide">게임 시작</button>
+  <p style="font-size:13px;color:#aaa">WASD 이동 · 마우스 시점 · E 상호작용 · Tab 인벤토리</p>
+</div>
+
+<div id="pad" class="box hide">
+  <h3>현관 비밀번호</h3>
+  <input id="pin" maxlength="4" size="6">
+  <button id="pinOk">확인</button>
+  <button id="pinNo">닫기</button>
+</div>
+
+<div id="end" class="box hide">
+  <h2 id="endText"></h2>
+  <button onclick="location.reload()">처음으로</button>
+</div>
+
+<script type="module">
+import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
+import { initializeApp } from "https://www.gstatic.com/firebasejs/12.0.0/firebase-app.js";
+import { getDatabase, ref, set, update, get, onValue, onDisconnect, runTransaction }
+  from "https://www.gstatic.com/firebasejs/12.0.0/firebase-database.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyBibhbPW_N5D4thpfnMGeuZaJKnhZ52eBI",
+  authDomain: "crescendo-75135.firebaseapp.com",
+  databaseURL: "https://crescendo-75135-default-rtdb.firebaseio.com",
+  projectId: "crescendo-75135",
+  storageBucket: "crescendo-75135.firebasestorage.app",
+  messagingSenderId: "557588516440",
+  appId: "1:557588516440:web:7c9a1042b6b52023fcc42d"
+};
+const db = getDatabase(initializeApp(firebaseConfig));
+
+// ───── 지도 ( # 벽, R B Y G 색깔 문, X 현관 ) ─────
+const MAP = [
+  "###################",
+  "#.....#.....#.....#",
+  "#.....#.....#.....#",
+  "#.....#.....#.....#",
+  "###R#####.#####B###",
+  "#.................#",
+  "#.###.###.###.###.#",
+  "#.................#",
+  "###Y#####.#####G###",
+  "#.....#.....#.....#",
+  "#.....#.....#.....#",
+  "#.....#.....#.....#",
+  "#########X#########"
+];
+const S = 3; // 한 칸 크기
+const COLORS = { R:0xdd2222, B:0x2255ee, Y:0xeecc11, G:0x22aa44, W:0xffffff, X:0x6b4226 };
+const NAMES = { keyR:"빨간 열쇠", keyB:"파란 열쇠", keyY:"노란 열쇠", keyG:"초록 열쇠", keyW:"흰 열쇠", med:"응급키트" };
+const PCOL = [0xff8844, 0x44ccff, 0xcc66ff, 0x88ff66];
+// 처음 아이템 배치 [종류, 칸x, 칸z]
+const START_ITEMS = [
+  ["keyR",9,1], ["keyB",2,2], ["keyY",16,2], ["keyG",2,10], ["keyW",16,10],
+  ["med",9,3], ["med",1,5], ["med",17,7], ["med",11,10], ["med",9,7]
+];
+const NOTES = [[4,1],[14,1],[4,11],[14,11]]; // 비밀번호 1~4번째 자리
+// 줄 함정 [칸x, 칸z, 줄 방향]
+const WIRES = [[4,5,"z"],[12,5,"z"],[6,7,"z"],[14,7,"z"],[9,6,"x"],[1,6,"x"],[17,6,"x"]];
+
+const $ = id => document.getElementById(id);
+const tile = (x,z) => (MAP[Math.round(z/S)] || "")[Math.round(x/S)] || "#";
+
+// ───── 상태 ─────
+const myId = Math.random().toString(36).slice(2,10);
+let room = "", players = {}, items = {}, doors = {}, ghost = null, bell = null;
+let state = "lobby", secret = "0000", startedAt = 0;
+let px = 9*S, pz = 10*S, yaw = 0, pitch = 0, invOpen = false, safeUntil = 0;
+const keys = {}, found = {};
+const R = p => ref(db, `rooms/${room}${p ? "/"+p : ""}`);
+const me = () => players[myId] || { inv:{} };
+const inv = () => me().inv || {};
+const ids = () => Object.keys(players).sort((a,b) => players[a].joined - players[b].joined);
+const isHost = () => ids()[0] === myId;
+
+function say(t, ms = 2500) {
+  $("msg").textContent = t;
+  clearTimeout(say.t);
+  say.t = setTimeout(() => $("msg").textContent = "", ms);
+}
+
+// ───── 3D 화면 ─────
+const renderer = new THREE.WebGLRenderer({ antialias:true });
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x000000);
+scene.fog = new THREE.Fog(0x000000, 6, 24);
+const camera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, 0.1, 100);
+camera.rotation.order = "YXZ";
+scene.add(camera);
+scene.add(new THREE.AmbientLight(0x8888aa, 0.35));
+const torch = new THREE.SpotLight(0xfff2cc, 60, 22, 0.55, 0.6, 1.3);
+torch.target.position.set(0, 0, -1);
+camera.add(torch, torch.target);
+addEventListener("resize", () => {
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+const mat = (c, glow = 0) => new THREE.MeshStandardMaterial({ color:c, emissive:c, emissiveIntensity:glow });
+function mesh(geo, material, x, y, z, parent = scene) {
+  const m = new THREE.Mesh(geo, material);
+  m.position.set(x, y, z);
+  parent.add(m);
+  return m;
+}
+const wallGeo = new THREE.BoxGeometry(S, 3.2, S), wallMat = mat(0x5a3d3d);
+const doorMeshes = {};
+MAP.forEach((row, z) => [...row].forEach((c, x) => {
+  if (c === "#") mesh(wallGeo, wallMat, x*S, 1.6, z*S);
+  else if (c !== ".") doorMeshes[c] = mesh(wallGeo, mat(COLORS[c], 0.15), x*S, 1.6, z*S);
+}));
+const floor = mesh(new THREE.PlaneGeometry(60, 42), mat(0x3a2a1c), 9*S, 0, 6*S);
+floor.rotation.x = -Math.PI/2;
+const ceil = mesh(new THREE.PlaneGeometry(60, 42), mat(0x1c1a1a), 9*S, 3.2, 6*S);
+ceil.rotation.x = Math.PI/2;
+NOTES.forEach(([x,z]) => mesh(new THREE.BoxGeometry(0.5, 0.04, 0.65), mat(0xffeebb, 0.5), x*S, 0.05, z*S));
+WIRES.forEach(([x,z,d]) =>
+  mesh(new THREE.BoxGeometry(d === "x" ? S : 0.03, 0.03, d === "z" ? S : 0.03), mat(0xbbbbbb, 0.25), x*S, 0.25, z*S));
+
+function itemMesh(t) {
+  const g = new THREE.Group();
+  if (t === "med") {
+    mesh(new THREE.BoxGeometry(0.6, 0.35, 0.45), mat(0xeeeeee, 0.3), 0, 0, 0, g);
+    mesh(new THREE.BoxGeometry(0.3, 0.02, 0.08), mat(0xff0000, 0.8), 0, 0.19, 0, g);
+    mesh(new THREE.BoxGeometry(0.08, 0.02, 0.3), mat(0xff0000, 0.8), 0, 0.19, 0, g);
+  } else {
+    const m = mat(COLORS[t[3]], 0.7);
+    mesh(new THREE.TorusGeometry(0.16, 0.05, 8, 16), m, -0.2, 0, 0, g);
+    mesh(new THREE.BoxGeometry(0.4, 0.07, 0.07), m, 0.15, 0, 0, g);
+    mesh(new THREE.BoxGeometry(0.07, 0.18, 0.07), m, 0.3, -0.08, 0, g);
+  }
+  scene.add(g);
+  return g;
+}
+
+const ghostMesh = new THREE.Group();
+mesh(new THREE.ConeGeometry(0.6, 1.8, 16), mat(0xbbccdd, 0.25), 0, 0.9, 0, ghostMesh);
+mesh(new THREE.SphereGeometry(0.35, 16, 12), mat(0xddddee, 0.25), 0, 1.9, 0, ghostMesh);
+[-0.13, 0.13].forEach(x => mesh(new THREE.SphereGeometry(0.06), mat(0xff0000, 1), x, 1.95, 0.32, ghostMesh));
+ghostMesh.visible = false;
+scene.add(ghostMesh);
+
+const itemMeshes = {}, playerMeshes = {};
+
+// ───── 소리 ─────
+let audio;
+function beep(freq, vol, len, when = 0) {
+  if (!audio || vol <= 0) return;
+  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + when;
+  o.frequency.value = freq;
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + len);
+  o.connect(g).connect(audio.destination);
+  o.start(t); o.stop(t + len);
+}
+
+// ───── 입장 / 시작 ─────
+$("join").onclick = async () => {
+  const code = $("code").value.trim().toLowerCase();
+  if (!/^[a-z0-9]{2,8}$/.test(code)) return say("방 코드는 영어/숫자 2~8자예요");
+  audio = audio || new AudioContext();
+  room = code;
+  $("join").disabled = true;
+  try {
+    const old = (await get(R())).val();
+    if (!old || !old.players) await set(R(), { state:"lobby" });
+    else if (old.state !== "lobby") throw new Error("이미 게임 중인 방이에요");
+    const res = await runTransaction(R("players"), p => {
+      p = p || {};
+      if (Object.keys(p).length >= 4) return;
+      p[myId] = { joined:Date.now(), x:px, z:pz, yaw:0, down:false };
+      return p;
+    });
+    if (!res.committed) throw new Error("방이 가득 찼어요 (4명)");
+    onDisconnect(R("players/"+myId)).remove();
+    $("code").disabled = true;
+    listen();
+  } catch (e) {
+    $("join").disabled = false;
+    say(e.message, 6000);
+  }
+};
+
+$("start").onclick = () => {
+  const data = { state:"playing", startedAt:Date.now(), items:{}, doors:null, bell:null,
+    secret:String(Math.floor(Math.random()*10000)).padStart(4, "0"),
+    ghost:{ x:9*S, z:1*S, chase:false } };
+  START_ITEMS.forEach(([t,x,z], i) => data.items["i"+i] = { t, x:x*S, z:z*S });
+  update(R(), data);
+};
+
+function listen() {
+  const watch = (path, fn) => onValue(R(path), s => fn(s.val()), e => say("Firebase 규칙을 확인하세요: " + e.message, 9000));
+  watch("players", v => {
+    const before = players;
+    players = v || {};
+    // 나간 사람의 아이템은 방장이 그 자리에 떨어뜨림
+    if (state === "playing" && isHost())
+      for (const id in before) if (!players[id])
+        for (const slot in before[id].inv || {})
+          set(R(`items/drop_${id}_${slot}`), { t:before[id].inv[slot], x:before[id].x, z:before[id].z });
+    $("lobby").textContent = `현재 ${ids().length}/4명` + (isHost() ? " (내가 방장)" : " · 방장이 시작하길 기다리는 중");
+    $("start").classList.toggle("hide", !isHost());
+    drawInv();
+  });
+  watch("secret", v => secret = v || "0000");
+  watch("startedAt", v => startedAt = v || 0);
+  watch("items", v => items = v || {});
+  watch("doors", v => doors = v || {});
+  watch("ghost", v => ghost = v);
+  watch("bell", v => {
+    bell = v;
+    if (!v) return;
+    const vol = Math.max(0.05, 0.4 - Math.hypot(v.x-px, v.z-pz)/150);
+    [0, 0.25, 0.5].forEach(w => beep(1200, vol, 0.4, w));
+    say("🔔 어딘가에서 종이 울린다!");
+  });
+  watch("state", v => {
+    state = v || "lobby";
+    if (state === "playing") {
+      const i = ids().indexOf(myId);
+      px = (8 + i*0.7)*S; pz = 10*S;
+      $("menu").classList.add("hide");
+      say("화면을 클릭하세요. 현관의 흰 열쇠와 비밀번호를 찾아 탈출!", 6000);
+    }
+    if (state === "win" || state === "lose") {
+      document.exitPointerLock();
+      $("pad").classList.add("hide");
+      $("end").classList.remove("hide");
+      $("endText").textContent = state === "win" ? "탈출 성공!" : "게임 오버";
+    }
+  });
+}
+
+// ───── 조작 ─────
+renderer.domElement.onclick = () => {
+  if (state === "playing" && !invOpen) renderer.domElement.requestPointerLock();
+};
+addEventListener("mousemove", e => {
+  if (document.pointerLockElement) {
+    yaw -= e.movementX * 0.0023;
+    pitch = Math.max(-1.3, Math.min(1.3, pitch - e.movementY * 0.0023));
+  }
+  $("drag").style.left = e.clientX + 8 + "px";
+  $("drag").style.top = e.clientY + 8 + "px";
+});
+addEventListener("keydown", e => {
+  if (state !== "playing") return;
+  if (e.code === "Tab") { e.preventDefault(); if (!e.repeat) toggleInv(); return; }
+  keys[e.code] = true;
+  if (e.code === "KeyE" && !e.repeat && !invOpen) { e.preventDefault(); interact(); }
+});
+addEventListener("keyup", e => keys[e.code] = false);
+addEventListener("blur", () => { for (const k in keys) keys[k] = false; });
+
+// ───── 인벤토리 ─────
+let dragSlot = null;
+function toggleInv() {
+  invOpen = !invOpen;
+  dragSlot = null;
+  $("drag").classList.add("hide");
+  $("bar").classList.toggle("open", invOpen);
+  if (invOpen) document.exitPointerLock();
+  else renderer.domElement.requestPointerLock();
+}
+function drawInv() {
+  $("bar").replaceChildren(...[0,1,2,3].map(i => {
+    const d = document.createElement("div"), t = inv()["s"+i];
+    d.className = "slot";
+    d.textContent = t ? NAMES[t] : "";
+    if (t) d.style.borderColor = "#" + (COLORS[t[3]] ?? 0xff6666).toString(16).padStart(6, "0");
+    d.onmousedown = () => {
+      if (!invOpen || !t) return;
+      dragSlot = "s"+i;
+      $("drag").textContent = NAMES[t];
+      $("drag").classList.remove("hide");
+    };
+    return d;
+  }));
+}
+addEventListener("mouseup", e => {
+  if (dragSlot === null) return;
+  const b = $("bar").getBoundingClientRect();
+  const outside = e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom;
+  const t = inv()[dragSlot];
+  if (outside && t)
+    update(R(), { [`items/${myId}_${Date.now()}`]: { t, x:px, z:pz }, [`players/${myId}/inv/${dragSlot}`]: null });
+  dragSlot = null;
+  $("drag").classList.add("hide");
+});
+
+// ───── 상호작용 (E) ─────
+const near = (x, z, d = 2) => Math.hypot(x-px, z-pz) < d;
+const slotOf = t => Object.keys(inv()).find(s => inv()[s] === t);
+
+async function interact() {
+  if (me().down) return say("쓰러진 상태에서는 할 수 없어요");
+
+  // 1) 쓰러진 친구 구하기
+  const friend = ids().find(id => id !== myId && players[id].down && near(players[id].x, players[id].z));
+  if (friend) {
+    const s = slotOf("med");
+    if (!s) return say("응급키트가 필요해요");
+    update(R(), { [`players/${friend}/down`]:false, [`players/${myId}/inv/${s}`]:null });
+    return say("친구를 살렸어요!");
+  }
+  // 2) 아이템 줍기
+  const item = Object.keys(items).find(id => near(items[id].x, items[id].z, 1.6));
+  if (item) {
+    const s = ["s0","s1","s2","s3"].find(s => !inv()[s]);
+    if (!s) return say("인벤토리가 가득 찼어요");
+    let got;
+    const res = await runTransaction(R("items/"+item), v => { if (!v) return; got = v.t; return null; });
+    if (res.committed && got) { set(R(`players/${myId}/inv/${s}`), got); say(NAMES[got] + " 획득"); }
+    return;
+  }
+  // 3) 비밀번호 쪽지
+  const n = NOTES.findIndex(([x,z]) => near(x*S, z*S, 1.6));
+  if (n >= 0) { found[n] = secret[n]; return say(`쪽지: ${n+1}번째 숫자는 ${secret[n]}`, 5000); }
+  // 4) 문
+  for (const c of "RBYGX") {
+    const z = MAP.findIndex(r => r.includes(c)), x = MAP[z].indexOf(c);
+    if (doors[c] || !near(x*S, z*S, 2.8)) continue;
+    const need = c === "X" ? "keyW" : "key" + c;
+    const s = slotOf(need);
+    if (!s) return say(NAMES[need] + "가 필요해요");
+    if (c === "X") {
+      document.exitPointerLock();
+      for (const k in keys) keys[k] = false;
+      $("pin").value = "";
+      $("pad").classList.remove("hide");
+      return $("pin").focus();
+    }
+    update(R(), { [`doors/${c}`]:true, [`players/${myId}/inv/${s}`]:null });
+    return say("문이 열렸다");
+  }
+}
+$("pinNo").onclick = () => $("pad").classList.add("hide");
+$("pinOk").onclick = () => {
+  if (me().down || !slotOf("keyW")) return $("pad").classList.add("hide");
+  if ($("pin").value === secret) set(R("state"), "win");
+  else say("비밀번호가 틀렸어요");
+};
+
+// ───── 이동 ─────
+function blocked(x, z) {
+  const c = tile(x, z);
+  return c !== "." && !doors[c];
+}
+const fits = (x, z, r = 0.4) => ![[-r,-r],[r,-r],[-r,r],[r,r]].some(([a,b]) => blocked(x+a, z+b));
+
+const wireUsed = {};
+function move(dt) {
+  if (!$("pad").classList.contains("hide") || invOpen) return;
+  const f = (keys.KeyW?1:0) - (keys.KeyS?1:0), s = (keys.KeyD?1:0) - (keys.KeyA?1:0);
+  if (!f && !s) return;
+  const speed = (me().down ? 0.9 : 4) * dt / Math.hypot(f, s);
+  const dx = (-Math.sin(yaw)*f + Math.cos(yaw)*s) * speed;
+  const dz = (-Math.cos(yaw)*f - Math.sin(yaw)*s) * speed;
+  if (fits(px+dx, pz)) px += dx;
+  if (fits(px, pz+dz)) pz += dz;
+  if (me().down) return;
+  WIRES.forEach(([x,z,d], i) => {
+    const hit = d === "z" ? Math.abs(px-x*S) < 0.25 && Math.abs(pz-z*S) < S/2
+                          : Math.abs(pz-z*S) < 0.25 && Math.abs(px-x*S) < S/2;
+    if (hit && !(wireUsed[i] > Date.now())) {
+      wireUsed[i] = Date.now() + 6000;
+      set(R("bell"), { x:x*S, z:z*S, t:Date.now() });
+    }
+  });
+}
+
+// ───── 귀신 (방장 컴퓨터가 조종) ─────
+let target = null, heardBell = 0;
+function sees(ax, az, bx, bz) {
+  const d = Math.hypot(bx-ax, bz-az);
+  for (let i = 0; i <= d; i += 0.5)
+    if (blocked(ax + (bx-ax)*i/(d||1), az + (bz-az)*i/(d||1))) return false;
+  return true;
+}
+// 길찾기: 목표까지 가는 다음 칸
+function nextStep(ax, az, bx, bz) {
+  const s = [Math.round(ax/S), Math.round(az/S)], g = [Math.round(bx/S), Math.round(bz/S)];
+  const queue = [g], from = { [g]:g };
+  while (queue.length) {
+    const [x,z] = queue.shift();
+    if (x === s[0] && z === s[1]) { const n = from[s]; return [n[0]*S, n[1]*S]; }
+    for (const [a,b] of [[x+1,z],[x-1,z],[x,z+1],[x,z-1]])
+      if (!from[[a,b]] && !blocked(a*S, b*S)) { from[[a,b]] = [x,z]; queue.push([a,b]); }
+  }
+  return null;
+}
+function hostTick(dt) {
+  if (state !== "playing" || !isHost() || !ghost) return;
+  const list = Object.values(players);
+  if (list.length && list.every(p => p.down)) return set(R("state"), "lose");
+  if (Date.now() - startedAt < 10000) return; // 시작 후 10초는 귀신이 가만히 있음
+
+  let { x, z } = ghost, prey = null, best = 10;
+  for (const p of list) {
+    const d = Math.hypot(p.x-x, p.z-z);
+    if (!p.down && d < best && sees(x, z, p.x, p.z)) { best = d; prey = p; }
+  }
+  if (bell && bell.t !== heardBell) { heardBell = bell.t; target = { x:bell.x, z:bell.z, bell:true }; }
+
+  let speed = 2;
+  // 종소리를 쫓는 중에는 아주 가까운 사람만 신경 씀
+  if (prey && (!target?.bell || best < 3)) { target = { x:prey.x, z:prey.z }; speed = 3.5; }
+  else if (target?.bell) speed = 4.6;
+  if (!target || Math.hypot(target.x-x, target.z-z) < 0.5) {
+    const open = [];
+    MAP.forEach((r, b) => [...r].forEach((c, a) => { if (!blocked(a*S, b*S)) open.push({ x:a*S, z:b*S }); }));
+    target = open[Math.floor(Math.random()*open.length)];
+  }
+  // 사람이 보이면 곧장, 아니면 길을 따라
+  let goal = [target.x, target.z];
+  const straight = prey && speed === 3.5 && sees(x+0.5, z, prey.x, prey.z) && sees(x-0.5, z, prey.x, prey.z)
+    && sees(x, z+0.5, prey.x, prey.z) && sees(x, z-0.5, prey.x, prey.z);
+  if (!straight) {
+    // 칸의 가운데를 지나가야 벽 모서리를 뚫지 않음
+    const step = nextStep(x, z, target.x, target.z);
+    if (!step) { target = null; return; }
+    const cx = Math.round(x/S)*S, cz = Math.round(z/S)*S;
+    const aligned = step[0] === cx ? Math.abs(x-cx) < 0.1 : Math.abs(z-cz) < 0.1;
+    goal = aligned ? step : [cx, cz];
+  }
+  const dx = goal[0]-x, dz = goal[1]-z, d = Math.hypot(dx, dz);
+  if (d > 0.01) { const m = Math.min(d, speed*dt); x += dx/d*m; z += dz/d*m; }
+  set(R("ghost"), { x, z, chase:!!prey });
+}
+let lastTick = Date.now();
+setInterval(() => {
+  const now = Date.now();
+  hostTick(Math.min(1, (now-lastTick)/1000));
+  lastTick = now;
+}, 100);
+
+// 내 위치 보내기
+let sent = "";
+setInterval(() => {
+  if (state !== "playing" || !players[myId]) return;
+  const data = { x:+px.toFixed(2), z:+pz.toFixed(2), yaw:+yaw.toFixed(2) };
+  const s = JSON.stringify(data);
+  if (s !== sent) { sent = s; update(R("players/"+myId), data); }
+}, 100);
+
+// 심장 소리
+setInterval(() => {
+  if (state !== "playing" || !ghost) return;
+  const d = Math.hypot(ghost.x-px, ghost.z-pz);
+  if (d < 12) [0, 0.18].forEach(w => beep(55, (12-d)/14, 0.15, w));
+}, 800);
+
+// ───── 매 화면 그리기 ─────
+let last = performance.now(), wasDown = false;
+function frame(now) {
+  const dt = Math.min(0.05, (now-last)/1000);
+  last = now;
+  if (state === "playing") {
+    move(dt);
+    const down = !!me().down;
+    if (wasDown && !down) { safeUntil = Date.now() + 3000; say("다시 일어났다!"); }
+    wasDown = down;
+    if (!down && Date.now() > safeUntil && ghost && Date.now() - startedAt > 10000 && near(ghost.x, ghost.z, 1)) {
+      players[myId].down = wasDown = true;
+      set(R(`players/${myId}/down`), true);
+      say("쓰러졌다... 친구가 응급키트로 살려줘야 해요", 5000);
+      beep(90, 0.6, 1.2);
+    }
+    const friends = ids().map((id, i) => `P${i+1}${id === myId ? "(나)" : ""} ${players[id].down ? "💀 쓰러짐" : "🙂"}`);
+    $("hud").textContent = friends.join("  ·  ") + "  |  비밀번호 " + [0,1,2,3].map(i => found[i] ?? "_").join(" ");
+  }
+  camera.position.set(px, me().down ? 0.45 : 1.6, pz);
+  camera.rotation.set(pitch, yaw, me().down ? 0.25 : 0);
+
+  for (const c in doorMeshes) doorMeshes[c].visible = !doors[c];
+  for (const id in items) {
+    itemMeshes[id] ||= itemMesh(items[id].t);
+    itemMeshes[id].position.set(items[id].x, 0.4, items[id].z);
+    itemMeshes[id].rotation.y += dt;
+  }
+  for (const id in itemMeshes) if (!items[id]) { scene.remove(itemMeshes[id]); delete itemMeshes[id]; }
+
+  ids().forEach((id, i) => {
+    if (id === myId) return;
+    const p = players[id];
+    if (!playerMeshes[id]) {
+      playerMeshes[id] = mesh(new THREE.CapsuleGeometry(0.3, 0.9, 4, 12), mat(PCOL[i % 4], 0.3), p.x, 0.75, p.z);
+    }
+    const m = playerMeshes[id];
+    m.position.set(p.x, p.down ? 0.3 : 0.75, p.z);
+    m.rotation.set(p.down ? Math.PI/2 : 0, p.yaw || 0, 0, "YXZ");
+  });
+  for (const id in playerMeshes) if (!players[id]) { scene.remove(playerMeshes[id]); delete playerMeshes[id]; }
+
+  ghostMesh.visible = state === "playing" && !!ghost;
+  if (ghost) {
+    ghostMesh.position.set(ghost.x, Math.sin(now/300)*0.1, ghost.z);
+    ghostMesh.rotation.y = Math.atan2(px-ghost.x, pz-ghost.z);
+  }
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+drawInv();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
