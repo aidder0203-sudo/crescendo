@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <link rel="manifest" href="manifest.json">
-<link rel="icon" href="icon-192.png">
+<link rel="icon" href="icon.svg">
 <meta name="theme-color" content="#000000">
 <title>crescendo - 챕터 1 대저택</title>
 <style>
@@ -11,7 +11,7 @@
   canvas{display:block}
   .box{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);background:#111e;border:1px solid #555;border-radius:10px;padding:24px;text-align:center;min-width:320px;z-index:5}
   .hide{display:none !important}
-  body:not(.playing) #cross, body:not(.playing) #bar, body:not(.playing) #hud{display:none}
+  body:not(.playing) #cross, body:not(.playing) #bar, body:not(.playing) #hud, body:not(.playing) #codes{display:none}
   .box button{min-width:200px}
   .box.col,.box .col{display:flex;flex-direction:column;align-items:center}
   #opts{z-index:8}
@@ -24,6 +24,12 @@
   .slot.held{background:#444c;box-shadow:0 0 0 2px #fff}
   #list{max-height:200px;overflow:auto}
   input,button{font-size:18px;padding:8px;margin:4px}
+  #codes{position:fixed;right:12px;top:10px;font-size:22px;line-height:1.5;background:#000a;border:1px solid #666;border-radius:8px;padding:8px 14px;z-index:4}
+  #codes b{color:#fd6;font-size:28px}
+  #dials{display:flex;gap:8px;justify-content:center;margin-bottom:12px}
+  .dial{width:48px;padding:8px 0;border:2px solid #b9964a;border-radius:8px;background:#222;cursor:ns-resize;touch-action:none}
+  .dial div{font-size:18px;color:#777;line-height:1.4}
+  .dial div.now{font-size:34px;color:#fff;background:#000}
   #hud{position:fixed;left:12px;top:10px;line-height:1.7;text-shadow:0 0 4px #000}
   #msg{position:fixed;width:100%;bottom:130px;text-align:center;font-size:20px;text-shadow:0 0 4px #000}
   #cross{position:fixed;left:50%;top:50%;width:4px;height:4px;margin:-2px;background:#fff8;border-radius:2px}
@@ -35,9 +41,10 @@
 </style>
 </head>
 <body>
-<div id="ver">v1.0</div>
+<div id="ver">v1.1</div>
 <div id="cross"></div>
 <div id="hud"></div>
+<div id="codes" class="hide"></div>
 <div id="stam"><div id="stamBar"></div></div>
 <div id="msg"></div>
 <div id="bar"></div>
@@ -82,9 +89,9 @@
 </div>
 
 <div id="pad" class="box hide">
-  <h3>현관 비밀번호</h3>
-  <input id="pin" maxlength="6" size="8">
-  <button id="pinOk">확인</button>
+  <h3>현관 숫자 자물쇠</h3>
+  <div id="dials"></div>
+  <p style="font-size:13px;color:#aaa">숫자를 위아래로 드래그해서 돌리세요</p>
   <button id="pinNo">닫기</button>
 </div>
 
@@ -245,6 +252,7 @@ let room = "", players = {}, items = {}, notes = {}, furn = {}, doors = {}, ghos
 let state = "lobby", secret = "000000", startedAt = 0;
 let px = 9*S, pz = 6*S, py = 0, pf = 1, stamina = 7, restAt = 0, torchOn = true, yaw = 0, pitch = 0, invOpen = false;
 const keys = {}, found = {};
+let dial = [0,0,0,0,0,0], turning = null;
 let sel = 0, crouch = false, hiddenIn = null, reviveTime = 0;
 const held = () => inv()["s"+sel];
 const R = p => ref(db, `rooms/${room}${p ? "/"+p : ""}`);
@@ -556,9 +564,9 @@ function resetPlayers(data) {
 }
 function startGame() {
   if (ids().slice(1).some(id => !players[id].ready) && state === "lobby") return;
-  update(R(), resetPlayers({ state:"playing", startedAt:Date.now(), doors:null, noise:null, ...generate() }));
+  update(R(), resetPlayers({ state:"playing", startedAt:Date.now(), found:null, doors:null, noise:null, ...generate() }));
 }
-const toLobby = () => update(R(), resetPlayers({ state:"lobby", items:null, notes:null, furn:null, doors:null, ghost:null, noise:null }));
+const toLobby = () => update(R(), resetPlayers({ state:"lobby", found:null, items:null, notes:null, furn:null, doors:null, ghost:null, noise:null }));
 // 마우스 잠금 (브라우저가 거절하면 화면 클릭으로 다시 시도)
 function lock() { try { renderer.domElement.requestPointerLock()?.catch?.(() => {}); } catch {} }
 $("start").onclick = () => { lock(); startGame(); };
@@ -577,6 +585,7 @@ function resetLocal() {
   mind = {}; spotted = {};
   for (const k in keys) keys[k] = false;
   for (const k in found) delete found[k];
+  dial = [0,0,0,0,0,0]; turning = null; drawCodes();
   $("bar").classList.remove("open");
   $("drag").classList.add("hide");
 }
@@ -599,6 +608,11 @@ function listen() {
   watch("secret", v => secret = v || "000000");
   watch("notes", v => notes = v || {});
   watch("furn", v => furn = v || {});
+  watch("found", v => {
+    for (const k in found) delete found[k];
+    for (const k in v || {}) found[k.slice(1)] = v[k];
+    drawCodes();
+  });
   watch("startedAt", v => startedAt = v || 0);
   watch("items", v => items = v || {});
   watch("doors", v => doors = v || {});
@@ -756,7 +770,7 @@ async function interact() {
   }
   // 3) 비밀번호 쪽지
   const n = Object.values(notes).find(n => near(n, 1.6));
-  if (n) { found[n.i] = n.d; return say(`쪽지: ${n.i+1}번째 숫자는 ${n.d}`, 5000); }
+  if (n) { update(R("found"), { ["p"+n.i]:n.d }); return say(`쪽지: ${n.i+1}번째 숫자는 ${n.d}`, 5000); }
   // 4) 문
   for (const id of [...Object.values(DOOR_ID), "X"]) {
     const door = doorPos(id);
@@ -769,15 +783,19 @@ async function interact() {
       set(R("doors/"+id), open || null);
       return beep(140, 0.3, 0.25);
     }
-    const need = id === "X" ? "keyW" : "key" + id;
-    if (held() !== need) return say(NAMES[need] + "를 손에 들어야 해요");
     if (id === "X") {
-      document.exitPointerLock();
-      for (const k in keys) keys[k] = false;
-      $("pin").value = "";
-      $("pad").classList.remove("hide");
-      return $("pin").focus();
+      if (held() === "keyW" && !doors.key) {      // 열쇠 구멍
+        doors.key = true;
+        update(R(), { "doors/key":true, [`players/${myId}/inv/s${sel}`]:null });
+        if (doors.pin) return set(R("state"), "win");
+        say("열쇠를 돌렸다. 이제 숫자 자물쇠를 풀어야 해요", 4000);
+        return openPad();
+      }
+      if (!doors.pin) return openPad();
+      return say("숫자 자물쇠는 풀렸어요. 흰 열쇠를 손에 들어야 해요");
     }
+    const need = "key" + id;
+    if (held() !== need) return say(NAMES[need] + "를 손에 들어야 해요");
     update(R(), { [`doors/${id}`]:true, [`players/${myId}/inv/s${sel}`]:null });
     return say("문이 열렸다");
   }
@@ -790,12 +808,62 @@ async function interact() {
     say("숨었다 (E를 누르면 나와요)");
   }
 }
-$("pinNo").onclick = () => { $("pad").classList.add("hide"); lock(); };
-$("pinOk").onclick = () => {
-  if (me().down || held() !== "keyW") return $("pad").classList.add("hide");
-  if ($("pin").value === secret) set(R("state"), "win");
-  else say("비밀번호가 틀렸어요");
-};
+// ───── 숫자 자물쇠 ─────
+function openPad() {
+  document.exitPointerLock();
+  for (const k in keys) keys[k] = false;
+  drawDials();
+  $("pad").classList.remove("hide");
+}
+function closePad() { turning = null; $("pad").classList.add("hide"); lock(); }
+$("pinNo").onclick = closePad;
+function drawDials() {
+  $("dials").replaceChildren(...dial.map((n, i) => {
+    const d = document.createElement("div");
+    d.className = "dial";
+    for (const k of [-1, 0, 1]) {
+      const row = document.createElement("div");
+      row.textContent = (n + k + 10) % 10;
+      if (!k) row.className = "now";
+      d.appendChild(row);
+    }
+    d.onpointerdown = e => { e.preventDefault(); turning = { i, y:e.clientY }; };
+    return d;
+  }));
+}
+addEventListener("pointermove", e => {
+  if (!turning) return;
+  const steps = Math.trunc((turning.y - e.clientY) / 25); // 위로 끌면 숫자가 커짐
+  if (!steps) return;
+  turning.y -= steps * 25;
+  dial[turning.i] = ((dial[turning.i] + steps) % 10 + 10) % 10;
+  beep(1500, 0.08, 0.03);
+  drawDials();
+});
+addEventListener("pointerup", () => {
+  if (!turning) return;
+  turning = null;
+  if (me().down || state !== "playing" || dial.join("") !== secret) return;
+  beep(500, 0.3, 0.3);
+  doors.pin = true;
+  set(R("doors/pin"), true);
+  closePad();
+  if (doors.key) return set(R("state"), "win");
+  say("딸깍! 자물쇠가 풀렸다. 흰 열쇠도 필요해요", 4000);
+});
+
+// 찾은 숫자를 오른쪽 위에 표시 (팀 공유)
+function drawCodes() {
+  const list = Object.keys(found).sort();
+  $("codes").classList.toggle("hide", !list.length);
+  $("codes").replaceChildren(...list.map(i => {
+    const row = document.createElement("div"), num = document.createElement("b");
+    row.textContent = `${Number(i)+1}번째 숫자  `;
+    num.textContent = found[i];
+    row.appendChild(num);
+    return row;
+  }));
+}
 
 // ───── 이동 ─────
 // 벽과 닫힌 문 (시야를 막음). 문은 두께 0.3의 판
@@ -1072,7 +1140,7 @@ function frame(now) {
       }
     } else if (reviveTime) { reviveTime = 0; say("치료가 끊겼어요"); }
     const friends = ids().map((id, i) => `P${i+1}${id === myId ? "(나)" : ""} ${players[id].down ? "💀 쓰러짐" : "🙂"}`);
-    $("hud").textContent = friends.join("  ·  ") + `  |  ${["지하실","1층","2층"][pf]}  |  비밀번호 ` + [0,1,2,3,4,5].map(i => found[i] ?? "_").join(" ");
+    $("hud").textContent = friends.join("  ·  ") + `  |  ${["지하실","1층","2층"][pf]}`;
     $("stamBar").style.width = stamina/7*100 + "%";
   }
   const eye = me().down ? 0.45 : hiddenIn ? (furn[hiddenIn]?.type === "bed" ? 0.25 : 1.5) : crouch ? 0.9 : 1.6;
